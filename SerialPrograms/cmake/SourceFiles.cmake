@@ -2456,6 +2456,8 @@ file(GLOB LIBRARY_SOURCES
     Source/VideoGames/PokemonPokopia/Programs/PokemonPokopia_DailyFarmer.h
     Source/VideoGames/PokemonPokopia/Programs/PokemonPokopia_PCNavigation.cpp
     Source/VideoGames/PokemonPokopia/Programs/PokemonPokopia_PCNavigation.h
+    Source/VideoGames/PokemonPokopia/Programs/PokemonPokopia_UserScriptRunner.cpp
+    Source/VideoGames/PokemonPokopia/Programs/PokemonPokopia_UserScriptRunner.h
     Source/VideoGames/PokemonRSE/Inference/Dialogs/PokemonRSE_BattleDialogs.cpp
     Source/VideoGames/PokemonRSE/Inference/Dialogs/PokemonRSE_BattleDialogs.h
     Source/VideoGames/PokemonRSE/Inference/Dialogs/PokemonRSE_DialogDetector.cpp
