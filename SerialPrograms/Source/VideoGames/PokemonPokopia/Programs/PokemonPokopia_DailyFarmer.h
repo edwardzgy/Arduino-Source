@@ -40,6 +40,12 @@ enum class DateSkipMode{
     SMART_STAMP_CYCLE
 };
 
+enum class StayInPCStampResult{
+    STAMP_ADDED,
+    FULL_CARD_COMPLETED,
+    CARD_ALREADY_FULL,
+};
+
 class DailyFarmer : public SingleSwitchProgramInstance{
 public:
     using Descriptor = DailyFarmer_Descriptor;
@@ -59,23 +65,17 @@ private:
     // Exit the PC when done (legacy overworld mode)
     void add_todays_stamp(SingleSwitchProgramEnvironment& env, ProControllerContext& context);
 
-    // Stay-in-PC mode: open Stamp Card from PC Main Menu, handle Friday payout & 5th-stamp full-card
-    // dialogs, retry if the new day's stamp hasn't refreshed yet, and return safely to PC Main Menu
-    // without ever exiting the PC (prevents daily home-reset blackout).
-    void collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, ProControllerContext& context);
-
-    // // Open the shop menu from the main PC menu and buy all available recipes until the spend limit reached
-    // // Exit the PC when done
-    // // Return true if the spend limit is reached and the program should stop buying recipes
-    // bool buy_recipes(SingleSwitchProgramEnvironment& env, ProControllerContext& context);
+    // Stay-in-PC mode: wait for new date refresh, open Stamp Card from PC Main Menu, handle Friday
+    // payout & 5th-stamp full-card dialogs, verify stamp actually succeeded, and return safely to
+    // PC Main Menu without ever exiting the PC.
+    StayInPCStampResult collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, ProControllerContext& context);
 
 private:
     DeferredStopButtonOption STOP_AFTER_CURRENT;
     SimpleIntegerOption<uint32_t> NUM_SKIPS;
     BooleanCheckBoxOption STAY_IN_PC;
+    SimpleIntegerOption<uint32_t> POST_RETURN_DELAY_MS;
     BooleanCheckBoxOption COLLECT_STAMPS;
-    // BooleanCheckBoxOption BUY_RECIPES;
-    // SimpleIntegerOption<uint32_t> SPEND_LIMIT;
     GoHomeWhenDoneOption GO_HOME_WHEN_DONE;
 
     EventNotificationOption NOTIFICATION_STATUS_UPDATE;

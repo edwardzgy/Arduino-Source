@@ -6,6 +6,7 @@
 
 //#include "CommonFramework/Logging/Logger.h"
 #include <chrono>
+#include <format>
 #include <string>
 #include "CommonFramework/Exceptions/OperationFailedExceptionWithScreenshot.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
@@ -20,10 +21,7 @@
 #include "NintendoSwitch/Programs/NintendoSwitch_GameEntry.h"
 #include "NintendoSwitch/Programs/DateSpam/NintendoSwitch_HomeToDateTime.h"
 #include "NintendoSwitch/Programs/DateManip/NintendoSwitch_DateManip.h"
-// #include "VideoGames/PokemonPokopia/Inference/PokemonPokopia_ButtonDetector.h"
-// #include "VideoGames/PokemonPokopia/Inference/PokemonPokopia_MovesDetection.h"
 #include "VideoGames/PokemonPokopia/Inference/PokemonPokopia_PCDetection.h"
-// #include "VideoGames/PokemonPokopia/Inference/PokemonPokopia_SettingsScreenDetector.h"
 #include "Pokemon/Pokemon_Strings.h"
 
 #include "VideoGames/PokemonPokopia/Programs/PokemonPokopia_PCNavigation.h"
@@ -189,25 +187,20 @@ DailyFarmer::DailyFarmer()
         LockMode::LOCK_WHILE_RUNNING,
         true
     )
+    , POST_RETURN_DELAY_MS(
+        "<b>Wait After Returning to Game (ms):</b><br>"
+        "Wait briefly on PC Main Menu after changing Switch date so the game detects the new day before opening Stamp Card.",
+        LockMode::UNLOCK_WHILE_RUNNING,
+        1200,
+        0,
+        10000
+    )
     , COLLECT_STAMPS(
         "<b>Collect Stamps:</b><br>"
         "Whether or not to collect stamps to farm coins",
         LockMode::UNLOCK_WHILE_RUNNING,
         true
     )
-    // , BUY_RECIPES(
-    //     "<b>Buy Recipes:</b><br>"
-    //     "Whether to buy recipes from the Cloud Island shop.",
-    //     LockMode::UNLOCK_WHILE_RUNNING,
-    //     false
-    // )
-    // , SPEND_LIMIT(
-    //     "<b>Spend Limit:</b><br>"
-    //     "The limit for how many Life Coins should remain after buying recipes.",
-    //     LockMode::UNLOCK_WHILE_RUNNING,
-    //     5000,
-    //     0
-    // )
     , GO_HOME_WHEN_DONE(false)
     , NOTIFICATION_STATUS_UPDATE("Status Update", true, false, std::chrono::seconds(3600))
     , NOTIFICATIONS({
@@ -219,9 +212,8 @@ DailyFarmer::DailyFarmer()
     PA_ADD_OPTION(STOP_AFTER_CURRENT);
     PA_ADD_OPTION(NUM_SKIPS);
     PA_ADD_OPTION(STAY_IN_PC);
+    PA_ADD_OPTION(POST_RETURN_DELAY_MS);
     PA_ADD_OPTION(COLLECT_STAMPS);
-    // PA_ADD_OPTION(BUY_RECIPES);
-    // PA_ADD_OPTION(SPEND_LIMIT);
     PA_ADD_OPTION(GO_HOME_WHEN_DONE);
     PA_ADD_OPTION(NOTIFICATIONS);
 }
@@ -273,7 +265,7 @@ void DailyFarmer::date_skip(SingleSwitchProgramEnvironment& env, ProControllerCo
     if (mode == DateSkipMode::NEXT_FRIDAY){
         days_to_increment = current_weekday == std::chrono::Friday
             ? 7
-            : (std::chrono::Friday - current_weekday).count();
+            : static_cast<int>((std::chrono::Friday - current_weekday).count());
     }else if (mode == DateSkipMode::SMART_STAMP_CYCLE){
         // Stamp week runs Fri(D1) -> Sat(D2) -> Sun(D3) -> Mon(D4) -> Tue(D5 full card) -> +3 days next Fri (redeem + new D1).
         // Wed(+2) / Thu(+1) automatically align to next Friday.
@@ -328,7 +320,7 @@ void DailyFarmer::add_todays_stamp(SingleSwitchProgramEnvironment& env, ProContr
     exit_pc(env.console, context);
 }
 
-void DailyFarmer::collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, ProControllerContext& context){
+StayInPCStampResult DailyFarmer::collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, ProControllerContext& context){
     DailyFarmer_Descriptor::Stats& stats = env.current_stats<DailyFarmer_Descriptor::Stats>();
 
     // Confirm we are back on PC Main Menu after returning from Switch Home
@@ -340,14 +332,22 @@ void DailyFarmer::collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, 
         );
     }
 
+    // Give Pokopia time to detect the new Switch system date before opening Stamp Card
+    if (POST_RETURN_DELAY_MS > 0){
+        context.wait_for(std::chrono::milliseconds(static_cast<uint32_t>(POST_RETURN_DELAY_MS)));
+    }
+
     bool stamp_added = false;
-    for (int retry = 0; retry < 8 && !stamp_added; retry++){
+    bool full_card_completed = false;
+    bool card_already_full = false;
+
+    for (int retry = 0; retry < 10 && !stamp_added && !card_already_full; retry++){
         if (retry > 0){
             env.console.log(
                 "Stamp not refreshed yet (retry " + std::to_string(retry) +
-                "), waiting on PC Main Menu before re-entering Stamp Card..."
+                "/10), waiting on PC Main Menu before re-entering Stamp Card..."
             );
-            context.wait_for(1200ms);
+            context.wait_for(1500ms);
         }
 
         open_menu_option(env.console, context, PCMenuOption::STAMP_CARD);
@@ -356,21 +356,20 @@ void DailyFarmer::collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, 
             COLOR_YELLOW, &env.console.overlay(),
             SelectionArrowType::RIGHT,
             ADD_STAMP_BOX,
-            200ms
+            250ms
         );
         BlueDialogWatcher blue_dialog_watcher(COLOR_BLUE, 200ms);
         FullCardDialogWatcher full_card_dialog_watcher(COLOR_RED, 200ms);
 
-        // Handle Friday payout dialogs / animations until "Add Stamp!" yellow arrow appears
-        WallClock enter_deadline = current_time() + 20s;
-        bool saw_dialog = false;
+        // Wait up to 7s per step so Friday payout animations (~4-5s) and late date-change refresh
+        // notifications NEVER time out prematurely.
+        WallClock enter_deadline = current_time() + 30s;
         bool ready_to_stamp = false;
         while (current_time() < enter_deadline){
             context.wait_for_all_requests();
-            auto wait_dur = saw_dialog ? 4000ms : 3500ms;
             int ret = wait_until(
                 env.console, context,
-                wait_dur,
+                7000ms,
                 {
                     add_stamp_watcher,
                     blue_dialog_watcher,
@@ -381,30 +380,81 @@ void DailyFarmer::collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, 
                 ready_to_stamp = true;
                 break;
             }else if (ret == 1 || ret == 2){
-                saw_dialog = true;
-                env.console.log("Detected stamp/payout dialog, pressing A...");
+                env.console.log("Detected stamp/payout/date-change dialog, pressing A...");
                 pbf_press_button(context, BUTTON_A, 120ms, 500ms);
                 continue;
             }else{
-                // Neither dialog nor bright yellow Add Stamp arrow appeared -> likely not refreshed yet
+                // Still grayed out after 7s -> back out to PC Main Menu and retry
+                env.console.log("Add Stamp button still disabled after 7s; will back out to PC Main Menu and retry.");
                 break;
             }
         }
 
         if (ready_to_stamp){
+            // Small settle delay so button press is always registered
+            context.wait_for(250ms);
             env.console.log("Detected 'Add Stamp!' button, adding stamp...");
+
             SelectionArrowWatcher replace_stamp_selection_watcher(
                 COLOR_YELLOW, &env.console.overlay(),
                 SelectionArrowType::DOWN,
-                STAMP_CARD_BOX
+                STAMP_CARD_BOX,
+                200ms
             );
-            stamp_added = add_stamp(env.console, context, replace_stamp_selection_watcher);
+
+            // Press A and explicitly verify the stamp succeeded (or full-card / replace prompt appeared)
+            for (int press_try = 0; press_try < 4; press_try++){
+                context.wait_for_all_requests();
+                pbf_press_button(context, BUTTON_A, 160ms, 300ms);
+                context.wait_for(1200ms);
+
+                // Check if card was already full (stamp replacement arrow appeared)
+                int rep = wait_until(
+                    env.console, context,
+                    1200ms,
+                    {
+                        replace_stamp_selection_watcher,
+                        full_card_dialog_watcher,
+                        blue_dialog_watcher,
+                    }
+                );
+                if (rep == 0){
+                    env.console.log("Stamp replacement prompt detected (card already full).");
+                    card_already_full = true;
+                    break;
+                }else if (rep == 1){
+                    env.console.log("5th-stamp full-card dialog detected right after stamping!");
+                    stamp_added = true;
+                    full_card_completed = true;
+                    break;
+                }else if (rep == 2){
+                    env.console.log("Blue dialog detected after pressing A; advancing and re-checking...");
+                    pbf_press_button(context, BUTTON_A, 120ms, 500ms);
+                    // Re-check whether Add Stamp button is still there (e.g. date-change popup intercepted A)
+                    int still_ready = wait_until(env.console, context, 1500ms, { add_stamp_watcher });
+                    if (still_ready == 0){
+                        env.console.log("Add Stamp button still present after popup; pressing A again...");
+                        continue;
+                    }
+                    stamp_added = true;
+                    break;
+                }
+
+                // Neither replace nor dialog appeared: confirm ADD_STAMP_BOX is truly gone
+                int still_there = wait_until(env.console, context, 1500ms, { add_stamp_watcher });
+                if (still_there != 0){
+                    stamp_added = true;
+                    break;
+                }
+                env.console.log("Add Stamp button still visible after pressing A; retrying A...");
+            }
+
             if (stamp_added){
                 stats.stamps++;
                 env.update_stats();
-                env.console.log("Added today's stamp (Stay-in-PC mode)");
+                env.console.log("Verified today's stamp added (Stay-in-PC mode).");
 
-                // Wait briefly for 5th-stamp full-card dialog (indigo) or any blue dialog and dismiss it
+                // Clear any post-stamp dialogs (e.g. 5th-stamp indigo full-card dialogs)
                 WallClock dialog_deadline = current_time() + 15s;
                 while (current_time() < dialog_deadline){
                     context.wait_for_all_requests();
@@ -416,15 +466,18 @@ void DailyFarmer::collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, 
                             blue_dialog_watcher,
                         }
                     );
-                    if (ret == 0 || ret == 1){
-                        env.console.log("Detected post-stamp dialog (e.g. 5th stamp full card), pressing A...");
+                    if (ret == 0){
+                        full_card_completed = true;
+                        env.console.log("Detected 5th-stamp full-card dialog, pressing A...");
+                        pbf_press_button(context, BUTTON_A, 120ms, 500ms);
+                        continue;
+                    }else if (ret == 1){
+                        env.console.log("Detected post-stamp blue dialog, pressing A...");
                         pbf_press_button(context, BUTTON_A, 120ms, 500ms);
                         continue;
                     }
                     break;
                 }
-            }else{
-                env.console.log("Stamp replacement prompt detected (card already full). Backing out to PC Main Menu...");
             }
         }
 
@@ -442,6 +495,9 @@ void DailyFarmer::collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, 
                 BlueDialogDetector bd(COLOR_BLUE);
                 FullCardDialogDetector fd(COLOR_RED);
                 if (bd.detect(screen) || fd.detect(screen)){
+                    if (fd.detect(screen)){
+                        full_card_completed = true;
+                    }
                     pbf_press_button(context, BUTTON_A, 120ms, 500ms);
                     continue;
                 }
@@ -460,16 +516,21 @@ void DailyFarmer::collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, 
                 env.console
             );
         }
-
-        // If card was already full (replace prompt appeared), stop retrying today and move on to next skip
-        if (!stamp_added && ready_to_stamp){
-            break;
-        }
     }
 
+    if (card_already_full){
+        return StayInPCStampResult::CARD_ALREADY_FULL;
+    }
     if (!stamp_added){
-        env.console.log("Warning: Could not add stamp on this date. Proceeding to next date skip.");
+        OperationFailedExceptionWithScreenshot::fire(
+            ErrorReportMode::SEND_ERROR_REPORT,
+            "Stay-in-PC mode: Failed to add today's stamp after 10 retries (button stayed disabled). Stopping to prevent missed stamp.",
+            env.console
+        );
     }
+    return full_card_completed
+        ? StayInPCStampResult::FULL_CARD_COMPLETED
+        : StayInPCStampResult::STAMP_ADDED;
 }
 
 void DailyFarmer::program(SingleSwitchProgramEnvironment& env, ProControllerContext& context){
@@ -489,17 +550,28 @@ void DailyFarmer::program(SingleSwitchProgramEnvironment& env, ProControllerCont
             );
         }
 
+        bool jump_to_next_friday = false;
         while (NUM_SKIPS == 0 || stats.skips < NUM_SKIPS){
             if (STOP_AFTER_CURRENT.should_stop()){
                 break;
             }
 
-            date_skip(env, context, DateSkipMode::SMART_STAMP_CYCLE);
+            DateSkipMode mode = jump_to_next_friday
+                ? DateSkipMode::NEXT_FRIDAY
+                : DateSkipMode::SMART_STAMP_CYCLE;
+            jump_to_next_friday = false;
+
+            date_skip(env, context, mode);
             stats.skips++;
             env.update_stats();
 
             if (COLLECT_STAMPS){
-                collect_stamp_stay_in_pc(env, context);
+                StayInPCStampResult result = collect_stamp_stay_in_pc(env, context);
+                if (result == StayInPCStampResult::FULL_CARD_COMPLETED ||
+                    result == StayInPCStampResult::CARD_ALREADY_FULL){
+                    env.console.log("Card has 5 stamps -> next skip will jump directly to next Friday!");
+                    jump_to_next_friday = true;
+                }
             }
         }
     }else{
@@ -511,15 +583,11 @@ void DailyFarmer::program(SingleSwitchProgramEnvironment& env, ProControllerCont
             date_skip(env, context, DateSkipMode::NEXT_FRIDAY);
             env.console.log("Date skipped to the next Friday");
 
-            // If stamps are to be collected, check the PC Friday to Tuesday and claim the stamp
-            // Skip to next Friday after Tuesday to claim the stamp card with the full card bonus
-            // Maximizing the number of full card bonuses is more efficient than resetting for Mews
             if (COLLECT_STAMPS){
                 for (int i = 0; i < 5; i++){
                     if (STOP_AFTER_CURRENT.should_stop()){
                         break;
                     }
-                    // Account for loading or event dialogs
                     mash_until_overworld(env.console, context);
                     stats.skips++;
                     env.update_stats();
