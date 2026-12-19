@@ -14,6 +14,7 @@
 // General
 #include "Programs/PokemonPokopia_CloudIslandReset.h"
 #include "Programs/PokemonPokopia_DailyFarmer.h"
+#include "Programs/PokemonPokopia_UserScriptRunner.h"
 
 namespace PokemonAutomation{
 namespace NintendoSwitch{
@@ -37,6 +38,7 @@ std::vector<PanelEntry> PanelListFactory::make_panels() const{
     // ret.emplace_back("---- Farming ----");
 
     ret.emplace_back("---- General ----");
+    ret.emplace_back(make_SingleSwitchProgram<UserScriptRunner>());
     if (IS_BETA_VERSION || STATIC_GLOBALS.DEVELOPER_MODE){
         // Locking behind dev mode for now since this program is destructive and deletes your cloud island
     }
