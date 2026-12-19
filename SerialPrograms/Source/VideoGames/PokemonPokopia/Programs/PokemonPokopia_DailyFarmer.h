@@ -36,7 +36,8 @@ public:
 
 enum class DateSkipMode{
     NEXT_FRIDAY,
-    TOMMORROW
+    TOMMORROW,
+    SMART_STAMP_CYCLE
 };
 
 class DailyFarmer : public SingleSwitchProgramInstance{
@@ -51,12 +52,17 @@ private:
     void go_to_date_menu(SingleSwitchProgramEnvironment& env, ProControllerContext& context);
 
     // Go to date menu and change the switch date and return to the game
-    // Either skip to the next Friday or skip to the next day depending on the DateSkipMode
+    // Either skip to the next Friday, next day, or smart Fri->Tue(+1)/Tue->Fri(+3) stamp cycle
     void date_skip(SingleSwitchProgramEnvironment& env, ProControllerContext& context, DateSkipMode mode);
 
     // Add today's stamp to the stamp collection
-    // Exit the PC when done
+    // Exit the PC when done (legacy overworld mode)
     void add_todays_stamp(SingleSwitchProgramEnvironment& env, ProControllerContext& context);
+
+    // Stay-in-PC mode: open Stamp Card from PC Main Menu, handle Friday payout & 5th-stamp full-card
+    // dialogs, retry if the new day's stamp hasn't refreshed yet, and return safely to PC Main Menu
+    // without ever exiting the PC (prevents daily home-reset blackout).
+    void collect_stamp_stay_in_pc(SingleSwitchProgramEnvironment& env, ProControllerContext& context);
 
     // // Open the shop menu from the main PC menu and buy all available recipes until the spend limit reached
     // // Exit the PC when done
@@ -66,6 +72,7 @@ private:
 private:
     DeferredStopButtonOption STOP_AFTER_CURRENT;
     SimpleIntegerOption<uint32_t> NUM_SKIPS;
+    BooleanCheckBoxOption STAY_IN_PC;
     BooleanCheckBoxOption COLLECT_STAMPS;
     // BooleanCheckBoxOption BUY_RECIPES;
     // SimpleIntegerOption<uint32_t> SPEND_LIMIT;
