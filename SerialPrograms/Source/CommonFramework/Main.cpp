@@ -3,6 +3,25 @@
 #include <iostream>
 //#include <QTextStream>
 #include <QApplication>
+#include <QAbstractButton>
+#include <QAction>
+#include <QEvent>
+#include <QFile>
+#include <QGroupBox>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QListWidget>
+#include <QPair>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTimer>
+#include <QTreeWidget>
+#include <QVector>
+#include <QWidget>
 #include "Common/Cpp/Logging/LastLogTracker.h"
 #include "Common/Cpp/Logging/FileLogger.h"
 #include "Common/Cpp/Logging/GlobalLogger.h"
@@ -123,6 +142,285 @@ CommandLineParsedArgs parse_command_line_args(int argc, char *argv[]){
     }
     return args;
 }
+
+
+namespace{
+
+class DynamicUiTranslator : public QObject{
+public:
+    explicit DynamicUiTranslator(QApplication& app)
+        : QObject(nullptr)
+        , m_app(app)
+    {
+        load_dictionary();
+        if (!m_loaded){
+            return;
+        }
+        m_app.installEventFilter(this);
+        QObject::connect(&m_timer, &QTimer::timeout, this, [this](){
+            translate_all_top_levels();
+        });
+        m_timer.start(400);
+    }
+
+    ~DynamicUiTranslator(){
+        m_timer.stop();
+        if (m_loaded){
+            m_app.removeEventFilter(this);
+        }
+    }
+
+    bool is_loaded() const{ return m_loaded; }
+
+    void translate_all_top_levels(){
+        if (!m_loaded || m_in_filter){
+            return;
+        }
+        m_in_filter = true;
+        const QWidgetList tops = m_app.topLevelWidgets();
+        for (QWidget* w : tops){
+            if (w && w->isVisible()){
+                translate_subtree(w);
+            }
+        }
+        m_in_filter = false;
+    }
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* event) override{
+        if (m_loaded && !m_in_filter && obj && event){
+            const QEvent::Type t = event->type();
+            if (t == QEvent::Show || t == QEvent::Polish || t == QEvent::WindowTitleChange){
+                if (QWidget* w = qobject_cast<QWidget*>(obj)){
+                    m_in_filter = true;
+                    translate_widget(w);
+                    if (t == QEvent::Show){
+                        translate_subtree(w);
+                    }
+                    m_in_filter = false;
+                }
+            }
+        }
+        return QObject::eventFilter(obj, event);
+    }
+
+private:
+    void load_dictionary(){
+        const QStringList candidates = {
+            QStringLiteral("UserSettings/zh_CN.json"),
+            QStringLiteral("Resources/zh_CN.json"),
+            QStringLiteral("zh_CN.json"),
+        };
+        QByteArray raw;
+        for (const QString& path : candidates){
+            QFile f(path);
+            if (f.exists() && f.open(QIODevice::ReadOnly)){
+                raw = f.readAll();
+                f.close();
+                break;
+            }
+        }
+        if (raw.isEmpty()){
+            return;
+        }
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
+        if (err.error != QJsonParseError::NoError || !doc.isObject()){
+            return;
+        }
+        const QJsonObject root = doc.object();
+
+        const QJsonObject exact_obj = root.value(QStringLiteral("exact")).toObject();
+        for (auto it = exact_obj.begin(); it != exact_obj.end(); ++it){
+            const QString k = it.key();
+            const QString v = it.value().toString();
+            if (!k.isEmpty() && !v.isEmpty()){
+                m_exact.insert(k, v);
+            }
+        }
+
+        const QJsonObject prefix_obj = root.value(QStringLiteral("prefix")).toObject();
+        for (auto it = prefix_obj.begin(); it != prefix_obj.end(); ++it){
+            const QString k = it.key();
+            const QString v = it.value().toString();
+            if (!k.isEmpty() && !v.isEmpty()){
+                m_prefix.append(qMakePair(k, v));
+            }
+        }
+
+        const QJsonArray rep_arr = root.value(QStringLiteral("replace")).toArray();
+        for (const QJsonValue& item : rep_arr){
+            const QJsonArray pair = item.toArray();
+            if (pair.size() == 2){
+                const QString k = pair[0].toString();
+                const QString v = pair[1].toString();
+                if (!k.isEmpty() && !v.isEmpty()){
+                    m_replace.append(qMakePair(k, v));
+                }
+            }
+        }
+
+        m_loaded = !m_exact.isEmpty() || !m_prefix.isEmpty() || !m_replace.isEmpty();
+    }
+
+    QString translate_text(const QString& src) const{
+        if (src.isEmpty()){
+            return src;
+        }
+        auto it = m_exact.constFind(src);
+        if (it != m_exact.constEnd()){
+            return it.value();
+        }
+        const QString trimmed = src.trimmed();
+        if (trimmed != src){
+            auto it2 = m_exact.constFind(trimmed);
+            if (it2 != m_exact.constEnd()){
+                return it2.value();
+            }
+        }
+
+        QString out = src;
+        for (const auto& p : m_prefix){
+            if (out.startsWith(p.first)){
+                out = p.second + out.mid(p.first.size());
+                break;
+            }
+        }
+        for (const auto& r : m_replace){
+            if (out.contains(r.first)){
+                out.replace(r.first, r.second);
+            }
+        }
+        return out;
+    }
+
+    void translate_tree_item(QTreeWidgetItem* item){
+        if (!item){
+            return;
+        }
+        const int cols = item->columnCount();
+        for (int c = 0; c < cols; c++){
+            const QString cur = item->text(c);
+            const QString next = translate_text(cur);
+            if (next != cur){
+                item->setText(c, next);
+            }
+        }
+        const int child_count = item->childCount();
+        for (int i = 0; i < child_count; i++){
+            translate_tree_item(item->child(i));
+        }
+    }
+
+    void translate_widget(QWidget* w){
+        if (!w){
+            return;
+        }
+        if (w->isWindow()){
+            const QString title = w->windowTitle();
+            const QString next_title = translate_text(title);
+            if (next_title != title){
+                w->setWindowTitle(next_title);
+            }
+        }
+        if (QLabel* lbl = qobject_cast<QLabel*>(w)){
+            const QString cur = lbl->text();
+            const QString next = translate_text(cur);
+            if (next != cur){
+                lbl->setText(next);
+            }
+        }else if (QAbstractButton* btn = qobject_cast<QAbstractButton*>(w)){
+            const QString cur = btn->text();
+            const QString next = translate_text(cur);
+            if (next != cur){
+                btn->setText(next);
+            }
+        }else if (QGroupBox* gb = qobject_cast<QGroupBox*>(w)){
+            const QString cur = gb->title();
+            const QString next = translate_text(cur);
+            if (next != cur){
+                gb->setTitle(next);
+            }
+        }else if (QTabWidget* tw = qobject_cast<QTabWidget*>(w)){
+            const int n = tw->count();
+            for (int i = 0; i < n; i++){
+                const QString cur = tw->tabText(i);
+                const QString next = translate_text(cur);
+                if (next != cur){
+                    tw->setTabText(i, next);
+                }
+            }
+        }else if (QTabBar* tb = qobject_cast<QTabBar*>(w)){
+            const int n = tb->count();
+            for (int i = 0; i < n; i++){
+                const QString cur = tb->tabText(i);
+                const QString next = translate_text(cur);
+                if (next != cur){
+                    tb->setTabText(i, next);
+                }
+            }
+        }else if (QTreeWidget* tree = qobject_cast<QTreeWidget*>(w)){
+            const int n = tree->topLevelItemCount();
+            for (int i = 0; i < n; i++){
+                translate_tree_item(tree->topLevelItem(i));
+            }
+        }else if (QListWidget* list = qobject_cast<QListWidget*>(w)){
+            const int n = list->count();
+            for (int i = 0; i < n; i++){
+                QListWidgetItem* item = list->item(i);
+                if (item){
+                    const QString cur = item->text();
+                    const QString next = translate_text(cur);
+                    if (next != cur){
+                        item->setText(next);
+                    }
+                }
+            }
+        }else if (QTableWidget* tbl = qobject_cast<QTableWidget*>(w)){
+            const int cols = tbl->columnCount();
+            for (int c = 0; c < cols; c++){
+                QTableWidgetItem* hdr = tbl->horizontalHeaderItem(c);
+                if (hdr){
+                    const QString cur = hdr->text();
+                    const QString next = translate_text(cur);
+                    if (next != cur){
+                        hdr->setText(next);
+                    }
+                }
+            }
+        }
+
+        const QList<QAction*> actions = w->actions();
+        for (QAction* act : actions){
+            if (act){
+                const QString cur = act->text();
+                const QString next = translate_text(cur);
+                if (next != cur){
+                    act->setText(next);
+                }
+            }
+        }
+    }
+
+    void translate_subtree(QWidget* root){
+        translate_widget(root);
+        const QList<QWidget*> children = root->findChildren<QWidget*>();
+        for (QWidget* c : children){
+            translate_widget(c);
+        }
+    }
+
+private:
+    QApplication& m_app;
+    QTimer m_timer;
+    QHash<QString, QString> m_exact;
+    QVector<QPair<QString, QString>> m_prefix;
+    QVector<QPair<QString, QString>> m_replace;
+    bool m_loaded = false;
+    bool m_in_filter = false;
+};
+
+} // namespace
 
 
 int run_program(int argc, char *argv[]){
@@ -327,8 +625,10 @@ int run_program(int argc, char *argv[]){
 #ifdef PA_SDL
     global_gamepad_tracker().start();
 #endif
+    DynamicUiTranslator zh_translator(application);
     MainWindow w;
     w.show();
+    zh_translator.translate_all_top_levels();
     w.raise(); // bring the window to front on macOS
     set_permissions(w);
 
@@ -340,6 +640,7 @@ int run_program(int argc, char *argv[]){
 
     return ret;
 }
+
 
 
 int main(int argc, char *argv[]){
